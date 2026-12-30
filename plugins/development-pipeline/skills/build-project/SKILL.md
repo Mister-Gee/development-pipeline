@@ -1,23 +1,30 @@
 ---
 name: build-project
 description: Take a new product/project from a raw idea to working code as a resumable, file-backed pipeline. Use when the user wants to "start a new project", "build a new app", "I have an idea for…", "let's brainstorm a product", "spec out a new feature/product", or otherwise wants the brainstorm → PRD → tech spec → plan → build → review loop. Brainstorms interactively with the user, writes PRD.md and TECH_SPEC.md, then hands off to task-planner → code-writer or junior-code-writer (per batch complexity) → code-reviewer (with fix rounds). Carries state in in-repo markdown files so a fresh session resumes from the files instead of re-explaining the idea.
+hooks:
+  PreToolUse:
+    - matcher: "Edit|Write|MultiEdit|NotebookEdit"
+      hooks:
+        - type: command
+          command: 'node "${CLAUDE_PLUGIN_ROOT}/skills/build-project/pipeline-guard.js"'
 ---
 
 # build-project
 
 > **Agent names:** the sub-agents ship in the `development-pipeline` plugin, so their
-> registered names are `development-pipeline:task-planner`, `development-pipeline:code-reviewer`,
+> registered names are `development-pipeline:ui-designer`, `development-pipeline:task-planner`,
+> `development-pipeline:code-reviewer`,
 > `development-pipeline:code-writer` and `development-pipeline:junior-code-writer`. Always pass
 > the full prefixed name as `subagent_type`, even where this file says just `code-writer` etc.
 
 The greenfield counterpart to `review-fix`. Same philosophy — **state lives in files, work
-is delegated to the agent trio, the pipeline is resumable** — but it starts from an idea
+is delegated to the sub-agents, the pipeline is resumable** — but it starts from an idea
 instead of existing code. It exists so a product goes idea → PRD → spec → plan → code →
 review without the user re-explaining the vision every session or losing the thread between
 phases.
 
-This skill is orchestration glue over the installed agent trio — `task-planner`,
-`code-writer`, `code-reviewer` — plus `junior-code-writer` for MECHANICAL batches.
+This skill is orchestration glue over the installed agents — `ui-designer`, `task-planner`,
+`code-writer`, `junior-code-writer` and `code-reviewer`.
 The skill itself owns the *front half* (brainstorm → PRD → spec); the *back half*
 (plan → build → review → fix) is delegated to the agents — **mandatorily**, see the
 Delegation Contract below.
@@ -30,13 +37,15 @@ into planning and coding itself. The front/back split is a hard boundary:
 - **Front half (you do directly)**: brainstorm with the user, write `PRD.md` and
   `TECH_SPEC.md`. That is ALL you author.
 - **Back half (sub-agents only, via the Agent tool)**:
-  - `plan` → `Agent(subagent_type: "development-pipeline:task-planner", prompt: points at PRD.md + TECH_SPEC.md)`
-  - `build` → route per batch Complexity (see **Batch Routing** below), then
+  - `design` → `Agent(subagent_type: "development-pipeline:ui-designer", prompt: MODE: design, TASK_DIR: .pipeline/product)`
+  - `plan` → `Agent(subagent_type: "development-pipeline:task-planner", prompt: MODE: plan, points at PRD.md + TECH_SPEC.md)`
+  - `build` → route per batch Complexity (see **Batch routing** in `pipeline-core.md`), then
     `Agent(subagent_type: "development-pipeline:code-reviewer", prompt: …)`; fix rounds route to `code-writer` (senior)
-- **You MUST NOT** author `PLAN.md`/`IMPL_NOTES.md`/`REVIEW.md` yourself, and MUST NOT
+- **You MUST NOT** author `DESIGN.md`/`PLAN.md`/`IMPL_NOTES.md`/`REVIEW.md` yourself, and MUST NOT
   use Edit/Write on any source or test file — not even scaffolding "to get things started."
 - **Self-check at the plan gate**: the moment `TECH_SPEC.md` is confirmed, your next
-  action is an Agent tool call to `task-planner` — not writing steps yourself.
+  action is an Agent tool call (to `ui-designer` when the product has a UI and no
+  `DESIGN.md` yet, otherwise to `task-planner`) — not writing a design or steps yourself.
 - The only exception is when the Agent tool is unavailable or a launch fails twice;
   then say so explicitly to the user before doing anything inline.
 
@@ -65,8 +74,10 @@ on throwaway work, never to skip planning on real work.
 ## Required reading (before your first back-half dispatch)
 
 **Read `pipeline-core.md` (in this skill's folder) now.** It carries the rules this skill
-depends on and does not repeat: where the files live (`.pipeline/`), handoff handling, how sub-agents escalate to the user, the
-standing rules, and the engineering guardrails.
+depends on and does not repeat: where the files live (`.pipeline/`), the dispatch and
+return formats, the delegation guard, `QUESTIONS.md`, the design step, batch routing, parallel waves,
+straight-through (`auto`) mode, metrics, review and fix rounds, the standing rules, and the engineering
+guardrails.
 
 ## Artifacts (single source of truth, written to the task folder)
 
@@ -74,23 +85,34 @@ Front half (this skill authors these, in `.pipeline/product/`):
 - `PRD.md` — problem, target users, goals + non-goals, user stories, success metrics, constraints, open questions
 - `TECH_SPEC.md` — stack rationale, architecture, data model, key interfaces, external deps, milestones, risks
 
+Design (the `ui-designer` agent authors this, once, in `.pipeline/product/`):
+- `DESIGN.md` — only for products with a user interface: direction, tokens, components,
+  every screen with its states and copy, and the design checks the reviewer verifies
+
 Back half (the agents author these, in one task folder per milestone, for example
 `.pipeline/20261012-build-project-m1-accounts/`):
 - `PLAN.md` — atomic steps with definition of done, each batch with a `Complexity` field (from `task-planner`)
 - `IMPL_NOTES.md` — what was built, per step / fix round
 - `REVIEW.md` — `code-reviewer`'s verdict (PASS / FAIL / CONDITIONAL_PASS) and findings
-- `HANDOFF.md` — written by `junior-code-writer` if it runs out of context mid-batch;
-  signals that remaining items in that batch must be routed to `code-writer` (senior)
+- `QUESTIONS.md` — every question an agent raised and every answer the user gave
+- `HANDOFF.md` — written by `junior-code-writer` if it cannot finish a batch; the remaining
+  items go to `code-writer` (senior)
 
 Once these exist they are the memory. A new session resumes by re-invoking the skill — never
 ask the user to re-describe the product if `PRD.md`/`TECH_SPEC.md` exist.
 
 ## Modes
 
+`auto` is a flag, not a mode: it can accompany any mode or task name (see **Straight-through
+mode** in `pipeline-core.md`). So is `serial`, which builds one batch at a time even when the
+plan allows several at once (see **Parallel waves**).
+
 Dispatch on the argument; with no argument, **infer the phase** from what exists
 and continue: no `PRD.md` (in `.pipeline/product/`, or the repo root for an older project) → `brainstorm`; `PRD.md` only → `spec`;
-`+TECH_SPEC.md` and no unfinished milestone folder → `plan` (the next milestone); a milestone
-folder whose `PLAN.md` has unticked items → `build`; all ticked but no passing `REVIEW.md` → `review`.
+`+TECH_SPEC.md` saying `UI surface: yes`, design not switched off, and the design beside it not
+yet settled (see **Design step**: missing, has a `PENDING` section, or not `Approved`) → `design`; otherwise, with no unfinished milestone folder → `plan` (the next milestone); a milestone
+folder whose `PLAN.md` has unticked items → `build`; all ticked and no `REVIEW.md` → `build`'s
+review step; a `REVIEW.md` with a failing verdict → `build`'s fix round.
 
 ### `brainstorm`
 Be a sharp thinking partner, not a stenographer. Interactively pull the idea into shape:
@@ -109,78 +131,62 @@ inventing answers. Confirm with the user.
 
 ### `spec`
 Write `.pipeline/product/TECH_SPEC.md` from `PRD.md`. Recommend a stack with rationale, sketch the
-architecture, data model, key interfaces, milestones, and top technical risks. Confirm before planning.
+architecture, data model, key interfaces, milestones, and top technical risks. Put one line
+near the top that the later phases read: `UI surface: yes — <web | mobile | desktop | game, and the UI
+stack>` or `UI surface: no`. Confirm before planning.
+
+### `design`
+Only when `TECH_SPEC.md` says `UI surface: yes`. Follow **Design step** in `pipeline-core.md`
+with `TASK_DIR: .pipeline/product`: run the design script, dispatch `ui-designer` with
+`MODE: design`, settle its questions, show the user the design, and record their yes in its
+`Approved:` line. It runs once for the product, before the first milestone is planned. From
+then on every dispatch to the planner, the senior writer and the reviewer carries
+`DESIGN: .pipeline/product/DESIGN.md`. A later milestone that reaches a screen the design
+lacks is handled by **Keeping it true** in `pipeline-core.md`.
 
 ### `plan`
 Create the milestone's task folder (`<YYYYMMDD>-build-project-m<N>-<slug>`), then delegate to
-`task-planner` with that `TASK_DIR`, pointing it at `.pipeline/product/PRD.md` +
+`task-planner` with that `TASK_DIR` and `MODE: plan`, pointing it at `.pipeline/product/PRD.md` +
 `.pipeline/product/TECH_SPEC.md`. It produces `PLAN.md` in the task folder
 with atomic steps, test cases, verification commands, definition of done, and **a `Complexity`
 field on each batch** (MECHANICAL / GUIDED / STRUCTURAL) — that field is what `build` uses
 to route to the right code-writer. Plan **one milestone per task folder**.
 
+Decisions from `brainstorm` and `spec` that a writer could trip over but that the PRD and
+spec don't state outright go into the task folder's `QUESTIONS.md`, already `ANSWERED`.
+
 ### `build`
 
-**Batch Routing — apply this every time before dispatching an implement pass:**
+Follow **Batch routing**, **Parallel waves**, **After each batch returns** and **Review and fix rounds** in
+`pipeline-core.md`. The dispatch for every batch is the four-line header (`TASK_DIR`,
+`MODE`, `PLAN: PLAN.md`, `SCOPE: Batch N`, plus `DESIGN:` when the product has a design and
+`PARALLEL: yes` in a wave) and nothing else — the writers read `PLAN.md`,
+`TECH_SPEC.md` and `CLAUDE.md` from disk themselves.
 
-```
-1. Check if HANDOFF.md exists in the task folder
-   → YES: dispatch remaining items to code-writer (senior) [see Handoff Handling below]
-   → NO: continue to step 2
+What is specific to this skill:
 
-2. Read the current milestone batch's Complexity field from PLAN.md:
-   → MECHANICAL: dispatch to junior-code-writer
-   → GUIDED or STRUCTURAL: dispatch to code-writer (senior)
-
-3. Fix rounds (verdict is FAIL or CONDITIONAL_PASS in REVIEW.md):
-   → ALWAYS dispatch to code-writer (senior), regardless of which agent ran the original batch
-```
-
-**Dispatching to junior-code-writer (MECHANICAL):**
-- Tell junior: `TASK_DIR`, the plan file name (`PLAN.md`), the batch number to implement, and whether `CLAUDE.md` is present. Junior reads all files from disk via its own tools — do not paste file contents into the prompt.
-- Do NOT mention REVIEW.md in the prompt unless you have confirmed there is no active FAIL/CONDITIONAL_PASS verdict — junior refuses fix mode and will stop if it sees one.
-
-**Dispatching to code-writer (GUIDED / STRUCTURAL / fix rounds):**
-- Tell code-writer: `TASK_DIR`, the plan file name (`PLAN.md`), the batch number (or "fix round" and the REVIEW.md verdict), and whether `TECH_SPEC.md` and `CLAUDE.md` are present. Code-writer reads all files from disk via its own tools — do not paste file contents into the prompt.
-
-**Review cadence: per milestone, not per batch.**
-
-A full `code-reviewer` pass runs on the most expensive model in the pipeline — it is the
-deepest-reasoning agent you dispatch. Firing one after every batch multiplies that by
-the batch count for a verdict that can only be partial anyway — a milestone's batches are
-interdependent, so batch 2 often changes what the right call on batch 1 was. Review once,
-when the milestone is complete and reviewable as a whole.
-
-**After each batch returns (cheap gate — no reviewer):**
-- Check for `HANDOFF.md` — if present, see Handoff Handling before continuing
-- Run the plan's **full verification commands yourself** with Bash and read the exit codes
-- **Green** → tick the batch's items in `PLAN.md` and continue to the next batch
-- **Red** → stop. Do not start the next batch on a broken tree. Send it straight back to
-  `code-writer` (senior) with the failing output, or surface it to the user if the failure
-  looks like a plan defect rather than an implementation defect
-- Surface any Blocked Items from `IMPL_NOTES.md` to the user before continuing
-
-**After the last batch in a milestone (full gate):**
-- Delegate to `code-reviewer` → `REVIEW.md`, covering the whole milestone's diff
-- On FAIL / CONDITIONAL_PASS: send findings back to `code-writer` (senior) in fix mode, then re-review
-- **Cap at 2 fix rounds** before escalating to the user (the trio's own guardrail)
-- On PASS: advance to the next milestone's `plan` → `build` until the spec is delivered
+- **Don't stop between batches.** When a batch comes back green, tick it and dispatch the
+  next one. Stop only for a question, a plan defect the planner can't settle, or a red
+  check the writer couldn't fix.
+- **With `auto`**, also go from a passed milestone straight into planning and building the
+  next one, until the spec is delivered or a stop condition in **Straight-through mode**
+  (in `pipeline-core.md`) applies. Without it, stop after each milestone's review.
+- **Review once per milestone.** After the last batch, dispatch `code-reviewer` with
+  `MODE: review` over the whole milestone's diff. A milestone's batches are interdependent,
+  so a per-batch verdict could only be partial.
+- **On PASS**, advance to the next milestone's `plan` → `build` until the spec is delivered.
 
 Keep milestones small enough that one review at the end is still a review of something
-reviewable. If a milestone has grown to where its diff is too large to audit as a unit,
-that is a signal to split the milestone in `plan` — not to add review rounds inside it.
-
-**Handoff Handling (HANDOFF.md exists):** see `pipeline-core.md`. After senior
-completes, proceed with the normal cadence above — the cheap gate if batches remain in the
-milestone, the full `code-reviewer` gate if it was the last one.
+reviewable. If a milestone's diff has grown too large to audit as a unit, split the
+milestone in `plan` — don't add review rounds inside it.
 
 ### `status`
-Compact progress view: which phase the pipeline is in, milestones planned / built / passed,
-any open questions still parked in `PRD.md`, and whether `HANDOFF.md` is present.
+Run `npx development-pipeline status` and relay it. Add what it cannot see: which phase the pipeline is in, milestones planned / built / passed,
+any open questions in `PRD.md` or `QUESTIONS.md`, and whether `HANDOFF.md` is present.
 
 ## Feedback, rules, and guardrails
 
-See `pipeline-core.md` (in this skill's folder) — escalation protocol, standing rules, and
+See `pipeline-core.md` (in this skill's folder) — questions, standing rules, and
 the engineering guardrails. The front half of this skill adds four of its own:
 
 - **The front half is interactive by design.** Use `AskUserQuestion` for genuine forks and
