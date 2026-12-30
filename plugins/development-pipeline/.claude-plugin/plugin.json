@@ -1,7 +1,7 @@
 {
   "name": "development-pipeline",
-  "version": "2.0.0",
-  "description": "Resumable, file-backed pipelines: build-project (idea to code), review-fix (audit and fix), review-implement (scope and build a feature). Delegates to task-planner, code-writer, junior-code-writer and code-reviewer sub-agents.",
+  "version": "2.1.0",
+  "description": "Resumable, file-backed pipelines: build-project (idea to code), review-fix (audit and fix), review-implement (scope and build a feature), plus security-audit, test-coverage, deps-upgrade, refactor and migrate. Delegates to feature-scoper, ui-designer, task-planner, code-writer, junior-code-writer and code-reviewer sub-agents.",
   "author": { "name": "Gbenga Fakuade" },
   "license": "MIT",
   "keywords": ["code-review", "planning", "subagents", "pipeline", "workflow"]

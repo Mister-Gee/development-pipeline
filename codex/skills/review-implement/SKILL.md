@@ -14,6 +14,8 @@ tool syntax or fallback wording that remains in the source workflow.
 
 Use this exact installed role map:
 
+- feature scoper -> `{{CODEX_AGENTS_DIR}}/feature-scoper.toml`
+- ui designer -> `{{CODEX_AGENTS_DIR}}/ui-designer.toml`
 - task planner -> `{{CODEX_AGENTS_DIR}}/task-planner.toml`
 - code reviewer -> `{{CODEX_AGENTS_DIR}}/code-reviewer.toml`
 - senior writer -> `{{CODEX_AGENTS_DIR}}/code-writer.toml`
@@ -23,8 +25,10 @@ Use this exact installed role map:
 use a unique task label, and the label must not be treated as proof that the TOML was loaded.
 Every self-contained dispatch message must begin
 `ROLE: installed <role>. First read <absolute TOML path> and follow its developer_instructions.`
-using the matching path above, then include `PHASE`, `PARENT_TASK: <canonical parent path>`, `TASK_DIR: <task folder>`,
-repository/workspace, Task ID, input/artifact paths, scope, allowed writes, and verification.
+using the matching path above, then include `PARENT_TASK: <canonical parent path>`, the dispatch
+header from `pipeline-core.md` (`TASK_DIR`, `MODE`, `PLAN`, `SCOPE`, and `FOCUS`, `DESIGN` and
+`PARALLEL` whenever that file calls for them), and the repository/workspace
+path. Name files; never paste their contents.
 
 ### Preflight
 
@@ -86,17 +90,20 @@ scope. Preserve partial diffs and artifacts for a future delegated continuation.
 ### Required worker completion envelope
 
 ```text
-STATUS: COMPLETE | BLOCKED | TOOL_FAILURE
-PHASE: scope | review | plan | implement | rereview
-SCOPE: <task, batch, or finding IDs>
-ARTIFACTS: <absolute paths or none>
-CHANGES: <concise summary or none>
-VERIFICATION: <commands and results or not run>
-BLOCKER: <specific cause or none>
-NEXT: <one recommended action>
+RESULT: DONE | BLOCKED | HANDOFF | ESCALATE | TOOL_FAILURE
+MODE: <mode it ran>
+WROTE: <pipeline files written, absolute paths, or none>
+ITEMS_DONE: <IDs, or none>
+ITEMS_BLOCKED: <IDs, or none>
+QUESTIONS: <Q-IDs added to QUESTIONS.md, or none>
+PLAN_DEFECTS: <item IDs the plan got wrong, or none>
+FOLLOW_UP: <yes | none>
+VERDICT: <reviewer only: PASS | FAIL | CONDITIONAL_PASS | AUDIT>
 ```
 
-`COMPLETE` is invalid when a required artifact is absent or required verification was not run.
+This is the return block `pipeline-core.md` describes, with one extra value: `TOOL_FAILURE`, for
+hung commands, unreadable files, or unavailable execution infrastructure. `DONE` is invalid when
+a required artifact is absent or required verification was not run.
 
 A resumable pipeline for the recurring "scope a new feature, plan it, build it one
 batch at a time, review it" workflow. It is the sibling of `review-fix`: same machinery,
@@ -111,8 +118,8 @@ of fixes. It exists to kill three specific failure modes:
 3. **Lost work / duplicate sessions** — re-running a plan from scratch. Fix: the plan is
    a **checklist**; completed items are ticked and skipped on resume.
 
-This skill is orchestration glue over the installed agent trio — `code-reviewer`,
-`task-planner`, `code-writer` — plus `junior-code-writer` for MECHANICAL batches.
+This skill is orchestration glue over the installed agents — `feature-scoper`,
+`ui-designer`, `task-planner`, `code-writer`, `junior-code-writer` and `code-reviewer`.
 Delegating to them is **mandatory, not preferred** — see the Delegation Contract below.
 
 ## Delegation Contract (HARD RULE — read first)
@@ -120,28 +127,38 @@ Delegating to them is **mandatory, not preferred** — see the Delegation Contra
 You are the **orchestrator only**. The known failure mode of this skill is the main
 agent doing the scoping, planning, or coding itself "because it's faster". Do not.
 
-- **You MUST NOT**: scope the codebase yourself, author `FEATURE_SPEC.md`/`IMPL_PLAN.md`/
-  `IMPL_NOTES.md`/`REVIEW.md` content yourself, or use edit/write tools on any source or test
+- **You MUST NOT**: scope the codebase yourself, author `FEATURE_SPEC.md`/`DESIGN.md`/`IMPL_PLAN.md`/
+  `IMPL_NOTES.md`/`REVIEW.md` content yourself, or use Edit/Write on any source or test
   file. Your only direct writes are ticking checkboxes in `IMPL_PLAN.md` and small
   bookkeeping edits to the artifacts the sub-agents produced.
 - **You MUST** launch the sub-agents via Codex collaboration subagent tools:
-  - `scope` → `spawn_agent(task_name: "code_reviewer_scope_<task_id>_attempt_<n>_<timestamp_or_nonce>", message: …, fork_turns: "none")`
-  - `plan` → `spawn_agent(task_name: "task_planner_plan_<task_id>_attempt_<n>_<timestamp_or_nonce>", message: …, fork_turns: "none")`
-  - `next` → route per batch Complexity (see **Batch Routing** below)
-  - `review`/`rereview` → `spawn_agent(task_name: "code_reviewer_<review_or_rereview>_<task_id>_attempt_<n>_<timestamp_or_nonce>", message: …, fork_turns: "none")`
+  - `scope` → `spawn_agent(task_name: "feature_scoper_<mode>_<task_id>_attempt_<n>_<timestamp_or_nonce>", message: …, fork_turns: "none")`
+  - `design` → `spawn_agent(task_name: "ui_designer_<mode>_<task_id>_attempt_<n>_<timestamp_or_nonce>", message: …, fork_turns: "none")`
+  - `plan` → `spawn_agent(task_name: "task_planner_<mode>_<task_id>_attempt_<n>_<timestamp_or_nonce>", message: …, fork_turns: "none")`
+  - `next` → route per batch Complexity (see **Batch routing** in `pipeline-core.md`)
+  - `review`/`rereview` → `spawn_agent(task_name: "code_reviewer_<mode>_<task_id>_attempt_<n>_<timestamp_or_nonce>", message: …, fork_turns: "none")`
 - **Self-check before every phase**: if you are about to Read more than a handful of
   source files, or about to write spec/plan/code text yourself, stop — that work belongs
-  to a sub-agent. Compose its dispatch message and launch it instead.
+  to a sub-agent. Compose its prompt and launch it instead.
 - No exception permits inline takeover of delegated scope. If the Codex collaboration subagent
   tools are unavailable or two genuinely independent launches fail, stop with `TOOL_FAILURE`
   for execution or provider failures, `BLOCKED` for domain or task blockers, or `UNVERIFIABLE`
-  for an incomplete independent review. Preserve partial diffs and artifacts for a future
-  delegated continuation.
+  for an incomplete independent review. The orchestrator must not offer inline takeover; preserve
+  partial diffs and artifacts for a future delegated continuation.
+
+## Required reading (before your first dispatch)
+
+**Read `pipeline-core.md` (in this skill's folder) now.** It carries the rules this skill
+depends on and does not repeat: where the files live (`.pipeline/`), the dispatch and
+return formats, the delegation guard, `QUESTIONS.md`, the design step, batch routing, parallel waves,
+straight-through (`auto`) mode, metrics, review and fix rounds, the standing rules, and the engineering
+guardrails. Read it once per session, before Gate 0.
 
 ## Gate 0 — is the pipeline worth it? (new features only; skip on resume)
 
-A full pass is four sub-agent invocations (scope → plan → implement → review). That is the
-right price for real feature work and the wrong price for a small one.
+A full pass is at least four sub-agent invocations (scope → plan → implement → review), two
+of them on the pipeline's most expensive tier. That is the right price for real feature work and
+the wrong price for a small one.
 
 Before dispatching `scope`, judge the request. **If it plausibly touches ≤2 files,
 introduces no new interface, type, or module, and plugs into an integration point the user
@@ -163,211 +180,104 @@ This gate is the **only** exception to the no-inline-takeover rule in the Codex 
 contract above, and it applies only before any sub-agent has been dispatched. Once the
 pipeline has started, the contract holds in full.
 
-## Where the files live (`.pipeline/`)
-
-New tasks keep every pipeline file under `.pipeline/` at the repo root, never loose in the
-root itself.
-
-```
-.pipeline/
-  product/                                # build-project only
-    PRD.md  TECH_SPEC.md
-  20261007-review-fix-auth-audit/         # one folder per task
-    REVIEW.md  FIX_PLAN.md  IMPL_NOTES.md  HANDOFF.md
-  20261009-review-implement-csv-export/
-    FEATURE_SPEC.md  IMPL_PLAN.md  IMPL_NOTES.md  REVIEW.md
-  20261012-build-project-m1-accounts/     # build-project: one folder per milestone
-    PLAN.md  IMPL_NOTES.md  REVIEW.md
-```
-
-- **Task folder name:** `<YYYYMMDD>-<skill>-<short-kebab-slug>`. Take the date from the
-  shell (`date +%Y%m%d`), not from memory. The folder name is the Task ID every agent copies
-  into its files.
-- **Older tasks at the repo root (1.x layout) still work.** If the repo root has `PLAN.md`,
-  `FIX_PLAN.md`, `IMPL_PLAN.md`, `FEATURE_SPEC.md`, `REVIEW.md`, `IMPL_NOTES.md` or
-  `HANDOFF.md`, that is a task too: call it **root**. Offer once to move it into a
-  `.pipeline/` task folder (named from its Task ID, or `<YYYYMMDD>-<skill>-legacy`), using
-  `git mv` for tracked files. **Never move anything without a yes**: a root `PLAN.md` may be
-  the project's own document. If the user declines, keep working with it in place using
-  `TASK_DIR: .`. For build-project, look for `PRD.md` / `TECH_SPEC.md` in
-  `.pipeline/product/` first, then at the repo root.
-- **Git-ignore `.pipeline/`.** The first time you create `.pipeline/` in a git repo, add a
-  `.pipeline/` line to `.gitignore` (create the file if needed). Pipeline files are local
-  working state, and a `REVIEW.md` can describe security problems that are not fixed yet,
-  which must never reach a public repo. This is the one edit outside the task folder you may
-  make. If the user later removes the line, don't add it back.
-- **List task folders with the shell** (`ls -d .pipeline/*/`). Search tools such as Glob and
-  Grep may skip git-ignored folders.
-
-### Choosing the task
-
-1. **Split the argument.** A word matching one of this skill's mode names is the mode.
-   Anything else is a **task reference**.
-2. **A task reference was given:** match it against this skill's task folders (and **root**),
-   ignoring case, the date and the skill name. Try, in order: the exact slug; slugs
-   containing every word of the reference; the closest slug. `root` or `legacy` means the
-   root task.
-   - one match → resume it, even if it is finished or was abandoned
-   - several → ask the user which one, newest first
-   - none → the reference is a new request: start a new task with a slug made from it
-3. **No task reference:** resume this skill's one **unfinished** task. A task is finished
-   when every plan file in its folder is fully ticked (the original plan and any
-   `FIX_PLAN.md` from a fix round) and its `REVIEW.md` verdict is PASS. If several are
-   unfinished, ask which one, newest first, and remind the user they can pass a name next
-   time. If none are, start a new task.
-4. **Starting a new task:** create its folder before the first dispatch.
-
-Never delete or rewrite another task's folder. Old folders are history; because every task
-has its own folder, nothing needs clearing before a new one starts.
-
-### Enforcement (every dispatch)
-
-- **Every dispatch starts with `TASK_DIR: <task folder>`** (`TASK_DIR: .` for the root
-  task), followed by the plan file it should use. An agent dispatched without `TASK_DIR`
-  falls back to the repo root, which puts a `.pipeline/` task's files in the wrong place,
-  so never omit it.
-- **After every sub-agent returns, check its work before anything else:**
-  1. The file it was meant to produce exists in `TASK_DIR`: `FEATURE_SPEC.md` or `REVIEW.md`
-     after scope/review, the plan file after plan, `IMPL_NOTES.md` after implement.
-  2. No pipeline file appeared or changed outside `TASK_DIR`. Check the paths the agent
-     lists in its final message, run `git status --porcelain --untracked-files=all`, and
-     list the repo root. Any of the file names above at the root (when `TASK_DIR` is not
-     `.`) or in another task's folder is a stray.
-  3. Move a stray into `TASK_DIR` (that counts as bookkeeping) and tell the user. If the
-     expected file is missing, the dispatch failed: re-dispatch once with the same
-     `TASK_DIR`, then stop and report.
-
 ## Artifacts (single source of truth, written to the task folder)
 
 - `FEATURE_SPEC.md` — the scoped feature: what it does, the relevant existing files,
   where the new code hooks in, constraints, open questions, and acceptance criteria.
+- `DESIGN.md` — only for features with a visible surface: direction, tokens, components,
+  every screen with its states and copy, and the design checks the reviewer verifies.
 - `IMPL_PLAN.md` — an ordered **checklist** derived from the spec. Each item:
   `- [ ] T-00N — summary` followed by a 1–3 line implementation note and the files it
   touches. Items grouped into **batches** each with a `Complexity` field
   (MECHANICAL / GUIDED / STRUCTURAL) set by `task-planner`.
 - `IMPL_NOTES.md` — appended per implement pass: what was built, per item.
 - `REVIEW.md` — the reviewer's verdict (PASS / FAIL / CONDITIONAL_PASS) with findings.
-- `HANDOFF.md` — written by `junior-code-writer` if it runs out of context mid-batch;
-  signals that remaining items in that batch must be routed to `code-writer` (senior).
+- `QUESTIONS.md` — every question an agent raised and every answer the user gave.
+- `HANDOFF.md` — written by `junior-code-writer` if it cannot finish a batch; the remaining
+  items go to `code-writer` (senior).
 
 Each run gets its own task folder (see **Where the files live**), so nothing needs
 clearing before a new task starts.
 
 ## Modes
 
+`auto` is a flag, not a mode: it can accompany any mode or task name (see **Straight-through
+mode** in `pipeline-core.md`). So is `serial`, which builds one batch at a time even when the
+plan allows several at once (see **Parallel waves**).
+
 Dispatch on the argument; with no argument, **infer the phase** from which artifacts exist in the task folder being resumed
-and continue (no artifacts → `scope`; `FEATURE_SPEC.md` only → `plan`; `IMPL_PLAN.md` with
-unchecked items → `next`; all items checked → `review`).
+and continue (no artifacts → `scope`; `FEATURE_SPEC.md` and no plan → `design` when the spec
+says `UI surface: yes`, design is not switched off, and the design is not yet settled (see
+**Design step**: missing, has a `PENDING` section, or not `Approved`), otherwise `plan`; `IMPL_PLAN.md` with
+unchecked items → `next`; all items checked and no `REVIEW.md` → `review`; `REVIEW.md` with
+a failing verdict → the fix round in `review` step 2).
 
 ### `scope`
 1. Read `AGENTS.md` / `CLAUDE.md` (and any repo architecture/contract docs) for context.
-2. Delegate scoping to `code-reviewer` in its feature-scoping (scope) mode. Read-only: no
-   edits. Instruct it to map the relevant parts of the codebase and write `FEATURE_SPEC.md`.
-3. Summarize the spec to the user and surface any open questions via
-   `the available user-input mechanism`; stop for direction unless they said to proceed
-   straight through. When you batch questions, always leave room for the user to raise
-   something you didn't ask about.
+2. Delegate scoping to `feature-scoper` with `MODE: scope` and the feature request in the
+   user's words. Read-only: no edits. It maps the relevant parts of the codebase and writes
+   `FEATURE_SPEC.md`, with any open questions in `QUESTIONS.md`.
+3. Summarize the spec to the user. Put every `OPEN` question to them with
+   the available user-input mechanism and write the answers into `QUESTIONS.md` **before** planning. One of
+   the four slots is reserved for whatever the user wants to raise — see **Leave room for the user** in `pipeline-core.md`. Then stop for direction unless they said to proceed
+   straight through.
+
+### `design`
+Only when `FEATURE_SPEC.md` says `UI surface: yes`. Follow **Design step** in
+`pipeline-core.md`: run the design script, dispatch `ui-designer` with `MODE: design`, settle
+its questions, show the user the design, and record their yes in its `Approved:` line before
+planning. For a feature with no visible surface, say so in one line and go to `plan`. From
+here on, every dispatch to the planner, the senior writer and the reviewer carries
+`DESIGN: <TASK_DIR>/DESIGN.md`.
 
 ### `plan`
-1. Delegate to `task-planner` via Codex collaboration subagent tools, pointing it at
-   `FEATURE_SPEC.md`. Instruct it to produce `IMPL_PLAN.md`: ordered checklist, grouped into
-   batches, each with a `Complexity` field (MECHANICAL / GUIDED / STRUCTURAL). Batch size
-   follows `task-planner`'s own rules — ~3–5 related items for GUIDED and STRUCTURAL, and
-   **at least 5** for MECHANICAL. Do not ask for a specific size; let the classification
-   drive it.
-2. Require that each item get a short, concrete implementation note, the exact files to
-   touch, and — for MECHANICAL batches — inline code pattern quotes.
-3. Relay any per-item user overrides into the planner's dispatch message. Do not implement yet.
+1. Delegate to `task-planner` with `MODE: plan`, pointing it at `FEATURE_SPEC.md` (and
+   `DESIGN.md`, when there is one). It
+   produces `IMPL_PLAN.md`: an ordered checklist grouped into batches, each with a
+   `Complexity` field (MECHANICAL / GUIDED / STRUCTURAL). Don't ask for a batch size; the
+   planner's own rules set it.
+2. Read the plan's batch split before going on (see **Cost-efficient routing** in
+   `pipeline-core.md`): rote work the planner left inside a GUIDED batch should come back as
+   a MECHANICAL batch.
+3. Relay any per-item user overrides into the planner's prompt. Do not implement yet.
 
 ### `next`
 
-**Batch Routing — apply this every time before dispatching:**
+Follow **Batch routing**, **Parallel waves** and **After each batch returns** in
+`pipeline-core.md`. The
+dispatch is the four-line header (`TASK_DIR`, `MODE`, `PLAN: IMPL_PLAN.md`,
+`SCOPE: Batch N`, plus `DESIGN:` when the task has a design and `PARALLEL: yes` in a wave)
+and nothing else — the writers read the plan, `FEATURE_SPEC.md` and
+`AGENTS.md` / `CLAUDE.md` from disk themselves.
 
-```
-1. Check if HANDOFF.md exists in the task folder
-   → YES: dispatch remaining items to code-writer (senior) [see Handoff Handling below]
-   → NO: continue to step 2
-
-2. Read the first unchecked batch's Complexity field from IMPL_PLAN.md:
-   → MECHANICAL: dispatch to junior-code-writer
-   → GUIDED or STRUCTURAL: dispatch to code-writer (senior)
-
-3. Fix rounds (verdict is FAIL or CONDITIONAL_PASS in REVIEW.md):
-   → ALWAYS dispatch to code-writer (senior), regardless of which agent ran the original batch
-```
-
-**Dispatching to junior-code-writer (MECHANICAL):**
-- Tell junior: `TASK_DIR`, the plan file name (`IMPL_PLAN.md`), the batch number to implement, and whether `FEATURE_SPEC.md` and `AGENTS.md` / `CLAUDE.md` are present. Junior reads all files from disk via its own tools — do not paste file contents into the message.
-- Do NOT mention REVIEW.md in the message unless you have confirmed there is no active FAIL/CONDITIONAL_PASS verdict — junior refuses fix mode and will stop if it sees one.
-
-**Dispatching to code-writer (GUIDED / STRUCTURAL / fix rounds):**
-- Tell code-writer: `TASK_DIR`, the plan file name (`IMPL_PLAN.md`), the batch number (or "fix round" and the REVIEW.md verdict), and whether `FEATURE_SPEC.md` and `AGENTS.md` / `CLAUDE.md` are present. Code-writer reads all files from disk via its own tools — do not paste file contents into the message.
-
-**After any sub-agent returns:**
-- Check for `HANDOFF.md` — if present, see Handoff Handling below before ticking items
-- If no HANDOFF.md and batch succeeded: tick those items in `IMPL_PLAN.md`, append what was built to `IMPL_NOTES.md`
-- Surface any blocked items to the user via `the available user-input mechanism` before continuing
-- Report the batch result and stop so the user can test between batches
-
-**Handoff Handling (HANDOFF.md exists):**
-- `junior-code-writer` ran out of context mid-batch and wrote `HANDOFF.md`
-- Tell `code-writer` (senior): `HANDOFF.md` exists in `TASK_DIR`, the plan file name (`IMPL_PLAN.md`), and the batch number. Code-writer reads `HANDOFF.md` and all other files from disk via its own tools.
-- `code-writer` will complete the remaining items and delete `HANDOFF.md` on success
-- On senior completion: tick ALL items in the batch (both junior's completed items and senior's completion)
-- Do not re-run the completed items listed in `HANDOFF.md`
+What is specific to this skill: once the batch is ticked (including any junior follow-up),
+**report the result and stop so the user can test between batches** — unless the skill was
+invoked with `auto`, in which case follow **Straight-through mode** in `pipeline-core.md`.
 
 ### `review`
-1. Delegate to `code-reviewer` in verdict (audit) mode: check the implemented diff against
-   `IMPL_PLAN.md` and `FEATURE_SPEC.md`. It writes `REVIEW.md`.
-2. On FAIL/CONDITIONAL_PASS: each BLOCKER/MAJOR finding becomes a **new unchecked item**
-   appended to `IMPL_PLAN.md` — then it's `next` again (routed to senior code-writer via
-   fix round routing), followed by `rereview`.
+1. Delegate to `code-reviewer` with `MODE: review`: it checks the implemented diff against
+   `IMPL_PLAN.md` and `FEATURE_SPEC.md` and writes `REVIEW.md`.
+2. On FAIL/CONDITIONAL_PASS, follow **Review and fix rounds** in `pipeline-core.md`:
+   `code-writer` in `MODE: fix` (it reads `REVIEW.md` itself — don't copy findings into
+   `IMPL_PLAN.md`), junior for any `Junior-fixable` findings, then `rereview`.
 
 ### `rereview`
-1. Delegate to `code-reviewer` to verify each prior finding was actually resolved; update
-   `REVIEW.md` verdicts.
-2. Any regressions or incomplete items become new unchecked items in `IMPL_PLAN.md` — then
-   `next` again. Cap fix-rounds at 2 before escalating to the user.
+1. Delegate to `code-reviewer` with `MODE: rereview` — continue the same reviewer when you
+   can. It checks each prior finding and only what the fix round changed, and overwrites
+   `REVIEW.md`.
+2. Still failing → another fix round. Cap fix rounds at 2 before escalating to the user.
 
 ### `status`
-Print a compact progress view: which artifact phase the pipeline is in, item counts,
+Run `npx development-pipeline status` and relay it. If the command is unavailable, print a compact progress view: which artifact phase the pipeline is in, item counts,
 batches done / remaining, the latest review verdict, and whether HANDOFF.md is present.
 
-## Feedback & escalation (how you and the sub-agents reach the user)
+## Feedback, rules, and guardrails
 
-Sub-agents launched via Codex collaboration subagent tools **cannot talk to the user directly** —
-each runs to completion and returns one final message to you, the orchestrator. So questions
-reach the user only if **you** relay them.
+See `pipeline-core.md` (in this skill's folder) — questions, standing rules, and
+the engineering guardrails. Two additions specific to this skill:
 
-- **Check every sub-agent's return before continuing.** Scan its output and the artifact
-  it wrote for: **Blocked Items** or open questions in `IMPL_NOTES.md` / `FEATURE_SPEC.md`,
-  a `HANDOFF.md` requiring senior handoff, an **escalation / two-fix-rounds-cap** stop, or
-  BLOCKER findings the user should weigh in on. If any are present, **stop the pipeline** and
-  put them to the user via `the available user-input mechanism`.
-- **Route genuine forks through `the available user-input mechanism`.** Any real decision is a
-  structured question with a **recommended option first** and your reasoning, not a silent pick.
-- **Don't invent answers to unblock.** If a sub-agent blocked an item for a real ambiguity,
-  the fix is to ask the user — not to guess so the pipeline keeps moving.
-
-## Rules
-
-- **Never re-request context that lives in `AGENTS.md` / `CLAUDE.md` or repo docs.** Read it.
-- `scope` and `plan` make no code changes.
-- In `scope`, open questions and assumptions go in `FEATURE_SPEC.md` and get resolved with
+- In `scope`, open questions go in `QUESTIONS.md` and get resolved with
   the user **before** planning — a plan built on an unresolved assumption is a plan nobody
   signed off on.
-- Keep dispatch messages to sub-agents scoped to one batch.
-- State is the files. If interrupted, resuming is just re-invoking the skill in the repo.
-
-## Engineering guardrails (apply at every phase)
-
-1. **Think before coding.** In `scope` and `plan`, state assumptions explicitly. If the
-   feature has multiple plausible designs, present the options with a recommendation — don't
-   pick silently.
-2. **Simplicity first.** "Minimum that works" means the minimum that satisfies the spec's
-   acceptance criteria — not the minimum that compiles.
-3. **Surgical changes.** Every changed line in a batch must trace to a specific item ID.
-   Pass this rule to `code-writer` verbatim. Pre-existing dead code gets *mentioned* in
-   `IMPL_NOTES.md`, never deleted as a drive-by.
-4. **Goal-driven execution.** Each `IMPL_PLAN.md` item must carry a binary verification.
-   A batch isn't ticked until its items' checks were actually run and passed.
+- "Minimum that works" here means the minimum that satisfies the spec's acceptance
+  criteria — not the minimum that compiles.
